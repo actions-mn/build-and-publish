@@ -97,7 +97,8 @@ runs:
       env:
         CHANGED_SINCE: ${{ inputs.changed-since }}
       run: |
-        ref="${CHANGED_SINCE//[[:space:]]/}"
+        ref="${CHANGED_SINCE#"${CHANGED_SINCE%%[![:space:]]*}"}"
+        ref="${ref%"${ref##*[![:space:]]}"}"
         if [[ -z "$ref" || "$ref" =~ ^0+$ ]]; then
           echo "changed-since=" >> "$GITHUB_OUTPUT"
           exit 0
