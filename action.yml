@@ -47,6 +47,12 @@ inputs:
       Comma (or line) separated list of directories that affect metanorma build.
       All paths relative to `cache-site-for-manifest`
     default: ''
+  changed-since:
+    description: |
+      Git ref (commit SHA, tag, or branch) for incremental site rebuilds.
+      When a previous site cache is restored, only documents changed since this
+      ref are rebuilt; otherwise a full build runs.
+    default: ''
 outputs:
   gh-pages-enabled:
     description: "Whether GitHub Pages is enabled for the repository"
@@ -82,19 +88,83 @@ runs:
         cache-site-path: ${{ inputs.output-dir }}
         extra-input: ${{ inputs.cache-extra-input }}
 
+    # Validate changed-since before using it: empty values (e.g. the all-zero
+    # github.event.before on a new branch), malformed refs, and refs absent
+    # from the checkout (e.g. shallow clones) fall back to a full build.
+    - name: Resolve changed-since
+      id: changed-since
+      shell: bash
+      env:
+        CHANGED_SINCE: ${{ inputs.changed-since }}
+      run: |
+        ref="${CHANGED_SINCE//[[:space:]]/}"
+        if [[ -z "$ref" || "$ref" =~ ^0+$ ]]; then
+          echo "changed-since=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [[ ! "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/~^@{}+-]*$ ]] || [[ "$ref" == *..* ]]; then
+          echo "::warning::Invalid changed-since ref '$ref'; performing a full build"
+          echo "changed-since=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if ! git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1; then
+          echo "::warning::changed-since ref '$ref' is unavailable in this checkout; performing a full build"
+          echo "changed-since=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "changed-since=$ref" >> "$GITHUB_OUTPUT"
+
     # actions-mn/cache@v2 restores through @actions/cache with no options,
     # so its cache-version hash carries no compression method, while
     # actions/cache/save@v4 writes zstd - same key, different version,
     # hence "Site cache not found" even though the entry exists. Restore
     # through the v4 action (the same client that saves); cache-mn stays
     # for the system caches and the input hash.
-    - name: Restore site cache
+    - name: Restore exact site cache
       id: cache-site
       if: ${{ inputs.cache-site-for-manifest != '' && steps.cache-mn.outputs.hash != '' }}
       uses: actions/cache/restore@v4
       with:
         path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
         key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
+
+    # On an exact miss, restore the most recent previous site cache so the
+    # unchanged HTML is present in the output directory for an incremental
+    # changed-since rebuild. Skipped when there is no usable changed-since:
+    # a full build should not start from a stale site directory.
+    - name: Restore previous site cache for incremental build
+      id: cache-site-previous
+      if: >-
+        ${{ inputs.cache-site-for-manifest != '' &&
+            steps.cache-mn.outputs.hash != '' &&
+            steps.cache-site.outputs.cache-hit != 'true' &&
+            steps.changed-since.outputs.changed-since != '' }}
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
+        key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
+        restore-keys: |
+          metanorma-site-cache-
+
+    # Only use changed-since when a previous cache was actually restored.
+    # Without the previous HTML, an incremental build would emit only the
+    # changed documents and produce an incomplete site.
+    - name: Determine incremental build
+      id: incremental
+      shell: bash
+      env:
+        CHANGED_SINCE: ${{ steps.changed-since.outputs.changed-since }}
+        RESTORED_CACHE_KEY: ${{ steps.cache-site-previous.outputs.cache-matched-key }}
+      run: |
+        if [[ -n "$CHANGED_SINCE" && -n "$RESTORED_CACHE_KEY" ]]; then
+          echo "changed-since=$CHANGED_SINCE" >> "$GITHUB_OUTPUT"
+          echo "::notice::Incremental site build since $CHANGED_SINCE (restored $RESTORED_CACHE_KEY)"
+        else
+          echo "changed-since=" >> "$GITHUB_OUTPUT"
+          if [[ -n "$CHANGED_SINCE" ]]; then
+            echo "::notice::No previous site cache restored; performing a full build"
+          fi
+        fi
 
     - name: Cache hit - site generation skipped
       if: ${{ steps.cache-site.outputs.cache-hit == 'true' }}
@@ -115,6 +185,7 @@ runs:
         use-bundler: ${{ inputs.use-bundler }}
         strict: ${{ inputs.strict }}
         progress: ${{ inputs.progress }}
+        changed-since: ${{ steps.incremental.outputs.changed-since }}
 
     # The cache action only restores (toolkit call in a composite step, no
     # post phase); this save is what populates the site cache.

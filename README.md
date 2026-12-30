@@ -19,6 +19,7 @@ By default, the action will try to compile/generate docs and upload them as a pa
   * [For `metanorma` installed with bundler](#for--metanorma--installed-with-bundler)
   * [For documentation in a non-root directory](#for-documentation-in-a-non-root-directory)
   * [Non-standard output directory](#non-standard-output-directory)
+  * [Incremental site rebuilds](#incremental-site-rebuilds)
 - [Complete examples](#complete-examples)
   * [Docker](#docker)
   * [Ubuntu](#ubuntu)
@@ -90,6 +91,7 @@ By default, the action will try to compile/generate docs and upload them as a pa
 | `artifact-name` | Name of artifact to upload | no | `github-pages` |
 | `cache-site-for-manifest` | Path to manifest for cache key | no | `''` |
 | `cache-extra-input` | Extra directories affecting build | no | `''` |
+| `changed-since` | Git ref for incremental site rebuilds (only applied when a previous site cache is restored) | no | `''` |
 
 ## Outputs
 
@@ -192,6 +194,36 @@ The action supports several destinations:
     token: ${{ secrets.GITHUB_TOKEN }}
     agree-to-terms: true
     output-dir: my-output
+```
+
+### Incremental site rebuilds
+
+When `cache-site-for-manifest` is set, the action restores the exact site cache
+when the source hash matches and skips site generation. When the hash misses
+and a `changed-since` git ref is supplied, the action restores the most recent
+previous site cache (`restore-keys: metanorma-site-cache-`) and passes
+`changed-since` to `actions-mn/site-gen`, so `metanorma site generate
+--changed-since <ref>` rebuilds only the documents changed since that ref while
+keeping the unchanged HTML already present in the output directory. The new
+site is then saved under the new exact cache key.
+
+`changed-since` requires metanorma-cli >= 1.19.6 (via `actions-mn/site-gen` v3
+with `changed-since` support). The action falls back to a full build when
+`changed-since` is empty, all-zero (e.g. `github.event.before` on a new branch),
+malformed, unavailable in the checkout (shallow clones need `fetch-depth: 0`),
+or when no previous site cache was restored.
+
+```yml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0 # so the changed-since base commit is available
+
+- uses: actions-mn/build-and-publish@v2
+  with:
+    token: ${{ secrets.GITHUB_TOKEN }}
+    agree-to-terms: true
+    cache-site-for-manifest: metanorma.yml
+    changed-since: ${{ github.event.before }}
 ```
 
 ## Complete examples
