@@ -5,7 +5,7 @@
 
 Meta action to compile and publish pages in one step
 
-> **Note**: Version v2 now uses ES2024 TypeScript-based actions (`actions-mn/cache@v2` and `actions-mn/site-gen@v3`) under the hood for improved performance and maintainability. The action interface remains unchanged.
+> **Note**: This action uses ES2024 TypeScript-based actions (`actions-mn/cache@v1`, `actions-mn/setup@v1` and `actions-mn/site-gen@v1`) under the hood for improved performance and maintainability. All `actions-mn` actions share the moving `@v1` major tag.
 
 By default, the action will try to compile/generate docs and upload them as a pages artifact for later deployment. If GitHub Pages are not enabled for a repo where this action is used it will just upload an artifact with the name `metanorma-build-artifact`. Check [action.yml](./action.yml) for more details.
 
@@ -14,6 +14,7 @@ By default, the action will try to compile/generate docs and upload them as a pa
 - [Inputs](#inputs)
 - [Outputs](#outputs)
 - [Scenarios](#scenarios)
+  * [Caching and setup on cache hits](#caching-and-setup-on-cache-hits)
   * [Destinations](#destinations)
   * [Simple, if `metanorma.yml` is in the root of the repository](#simple--if--metanormayml--is-in-the-root-of-the-repository)
   * [For `metanorma` installed with bundler](#for--metanorma--installed-with-bundler)
@@ -32,21 +33,24 @@ By default, the action will try to compile/generate docs and upload them as a pa
 ## Prerequisites
 
 1. Make sure that [GitHub Pages enabled in settings](https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site#creating-your-site)
-1. Before `uses: actions-mn/build-and-publish@main` ensure that `metanorma-cli` is installed. You can install it in different ways:
+1. For Ruby, runtime and font setup you normally do not need a separate step: the action checks the site cache first and installs the Metanorma toolchain (`actions-mn/setup@v1`) only when site generation actually runs. Pre-install the toolchain yourself when you need non-default installation options:
 
     1. With GitHub Action
        ```yml
        ...
-       - uses: actions-mn/setup@v3
+       - uses: actions-mn/setup@v1
+         with:
+           version: '1.19.6'
        ...
        ```
+       The action detects an existing `metanorma` on `PATH` (`setup-metanorma: auto`, the default) and skips its own setup step.
     1. With Ruby
        ```yml
        ...
        - uses: ruby/setup-ruby@v1
          with:
            ruby-version: '3.1'
-       - run: gem install metanorma-cli`
+       - run: gem install metanorma-cli
        ...
        ```
        or with `Gemfile` (that contains `gem "metanorma-cli"`)
@@ -55,7 +59,7 @@ By default, the action will try to compile/generate docs and upload them as a pa
        - uses: ruby/setup-ruby@v1
          with:
            ruby-version: '3.1'
-       - run: bundle install`
+       - run: bundle install
        ...
        ```
        > NOTE: if metanorma-cli is installed with bundle install make sure to path use-bundler: true to the action
@@ -71,6 +75,7 @@ By default, the action will try to compile/generate docs and upload them as a pa
            steps:
              ...
        ```
+       The container already ships `metanorma`, so the action's automatic setup is skipped.
 
 
 ## Inputs
@@ -89,26 +94,35 @@ By default, the action will try to compile/generate docs and upload them as a pa
 | `progress` | Show progress | no | `''` |
 | `destination` | Target: `default`, `gh-pages`, or `artifact` | no | `default` |
 | `artifact-name` | Name of artifact to upload | no | `github-pages` |
-| `cache-site-for-manifest` | Path to manifest for cache key | no | `''` |
-| `cache-extra-input` | Extra directories affecting build | no | `''` |
+| `cache-site-for-manifest` | Path to manifest for the site cache key. Relative paths resolve from the workspace, then from `source-path` | no | `''` |
+| `cache-extra-input` | Extra directories affecting build (relative to `cache-site-for-manifest`) | no | `''` |
+| `cache-toolchain-version` | Optional toolchain version mixed into the site cache key (`Gemfile` / `Gemfile.lock` are hashed automatically) | no | `''` |
 | `changed-since` | Git ref for incremental site rebuilds (only applied when a previous site cache is restored) | no | `''` |
+| `setup-metanorma` | Install the Metanorma toolchain after the cache decision: `auto` (only when `metanorma` is not on `PATH`), `true` (always), `false` (never) | no | `auto` |
+| `metanorma-version` | Version of metanorma-cli to install when setup runs | no | `''` |
+| `installation-method` | Installation method forwarded to `actions-mn/setup`: `auto`, `native`, or `gem` | no | `auto` |
+| `gemfile` | Path to custom Gemfile forwarded to `actions-mn/setup` | no | `''` |
+| `extra-flavors` | Space-separated extra flavor gems forwarded to `actions-mn/setup` | no | `''` |
+| `github-packages-token` | Token for private flavor gems forwarded to `actions-mn/setup` | no | `''` |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
 | `gh-pages-enabled` | Whether GitHub Pages is enabled for the repository (`true`/`false`) |
-| `site-path` | Absolute path to the generated site directory |
+| `site-path` | Absolute path to the generated (or cache-restored) site directory |
 | `config-used` | Path to the configuration file used |
 | `metanorma-version` | Version of metanorma used for the build |
-| `cache-hit` | Whether the build was restored from cache (`true`/`false`) |
+| `cache-hit` | Whether the exact site cache was restored (`true`/`false`) |
+| `cache-key` | Exact site cache key computed for the current inputs |
+| `cache-matched-key` | Site cache key restored (exact or previous), empty if none |
 
 ### Using Outputs
 
 ```yml
 - name: Build and publish
   id: build
-  uses: actions-mn/build-and-publish@v2
+  uses: actions-mn/build-and-publish@v1
   with:
     token: ${{ secrets.GITHUB_TOKEN }}
     agree-to-terms: true
@@ -123,13 +137,21 @@ By default, the action will try to compile/generate docs and upload them as a pa
 
 ## Scenarios
 
+### Caching and setup on cache hits
+
+Caching is built into this action; you do not need a separate `actions-mn/cache` step. Set `cache-site-for-manifest` to enable site output caching:
+
+1. `actions-mn/cache@v1` restores the system caches (fonts, relaton, metanorma home) and the site output. Site cache keys are scoped by runner OS, architecture and toolchain (`metanorma-site-cache-v2-{os}-{arch}[-{toolchain}]-{hash}`), and the hash covers the manifest, `metanorma.source.files`, `cache-extra-input`, and the `Gemfile` / `Gemfile.lock` next to the manifest or at the workspace root.
+2. On an exact site cache hit, the action **skips both the Metanorma toolchain setup and `site-gen`**, so no Ruby/gem/font installation cost is paid. The cached site is uploaded as usual.
+3. On a cache miss, the action runs `actions-mn/setup@v1` (unless `metanorma` is already on `PATH`, or `setup-metanorma: false`), then `site-gen`, and the cache action's post step saves the generated site output under the exact key. The post step runs only when the job succeeds, so a failed build never caches a partial site.
+
 ### Destinations
 
 The action supports several destinations:
 - `default` - Deploy GitHub Pages if possible (as `gh-pages` do) otherwise upload artifact (as `artifact` do)
   ```yml
   ...
-  + uses: actions-mn/build-and-publish@main
+  + uses: actions-mn/build-and-publish@v1
     with:
       token: ${{ secrets.GITHUB_TOKEN }}
       agree-to-terms: true
@@ -137,7 +159,7 @@ The action supports several destinations:
 - `gh-pages` - Prepare pages artifact for `actions/deploy-pages` action, and fail if not possible
   ```yml
   ...
-  + uses: actions-mn/build-and-publish@main
+  + uses: actions-mn/build-and-publish@v1
     with:
       destination: gh-pages
       agree-to-terms: true
@@ -145,7 +167,7 @@ The action supports several destinations:
 - `artifact` - Upload site artifact as zip archive
   ```yml
   ...
-  + uses: actions-mn/build-and-publish@main
+  + uses: actions-mn/build-and-publish@v1
     with:
       destination: artifact
       agree-to-terms: true
@@ -157,17 +179,18 @@ The action supports several destinations:
 
 ```yml
 ...
-- uses: actions-mn/build-and-publish@v2
+- uses: actions-mn/build-and-publish@v1
   with:
     token: ${{ secrets.GITHUB_TOKEN }}
     agree-to-terms: true
+    cache-site-for-manifest: metanorma.yml
 ```
 
 ### For `metanorma` installed with bundler
 
 ```yml
 ...
-- uses: actions-mn/build-and-publish@v2
+- uses: actions-mn/build-and-publish@v1
   with:
     token: ${{ secrets.GITHUB_TOKEN }}
     agree-to-terms: true
@@ -178,18 +201,21 @@ The action supports several destinations:
 
 ```yml
 ...
-- uses: actions-mn/build-and-publish@v2
+- uses: actions-mn/build-and-publish@v1
   with:
     token: ${{ secrets.GITHUB_TOKEN }}
     source-path: non-root-doc
     agree-to-terms: true
+    cache-site-for-manifest: non-root-doc/metanorma.yml
 ```
+
+`cache-site-for-manifest` is resolved from the workspace first and then from `source-path`, so `metanorma.yml` also works here. `cache-site-path` and the site cache are resolved relative to `source-path` automatically.
 
 ### Non-standard output directory
 
 ```yml
 ...
-- uses: actions-mn/build-and-publish@v2
+- uses: actions-mn/build-and-publish@v1
   with:
     token: ${{ secrets.GITHUB_TOKEN }}
     agree-to-terms: true
@@ -199,26 +225,28 @@ The action supports several destinations:
 ### Incremental site rebuilds
 
 When `cache-site-for-manifest` is set, the action restores the exact site cache
-when the source hash matches and skips site generation. When the hash misses
-and a `changed-since` git ref is supplied, the action restores the most recent
-previous site cache (`restore-keys: metanorma-site-cache-`) and passes
-`changed-since` to `actions-mn/site-gen`, so `metanorma site generate
---changed-since <ref>` rebuilds only the documents changed since that ref while
-keeping the unchanged HTML already present in the output directory. The new
-site is then saved under the new exact cache key.
+when the source hash matches and skips setup and site generation. When the
+hash misses and a `changed-since` git ref is supplied, the action asks
+`actions-mn/cache@v1` to restore the most recent previous site cache from the
+same OS/architecture/toolchain scope (`restore-keys:
+metanorma-site-cache-v2-{os}-{arch}-`) and passes `changed-since` to
+`actions-mn/site-gen`, so `metanorma site generate --changed-since <ref>`
+rebuilds only the documents changed since that ref while keeping the
+unchanged HTML already present in the output directory. The new site is then
+saved under the new exact cache key by the cache action's post step.
 
-`changed-since` requires metanorma-cli >= 1.19.6 (via `actions-mn/site-gen` v3
+`changed-since` requires metanorma-cli >= 1.19.6 (via `actions-mn/site-gen@v1`
 with `changed-since` support). The action falls back to a full build when
 `changed-since` is empty, all-zero (e.g. `github.event.before` on a new branch),
 malformed, unavailable in the checkout (shallow clones need `fetch-depth: 0`),
 or when no previous site cache was restored.
 
 ```yml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with:
     fetch-depth: 0 # so the changed-since base commit is available
 
-- uses: actions-mn/build-and-publish@v2
+- uses: actions-mn/build-and-publish@v1
   with:
     token: ${{ secrets.GITHUB_TOKEN }}
     agree-to-terms: true
@@ -255,16 +283,14 @@ jobs:
       image: metanorma/metanorma:latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Cache Metanorma assets
-        uses: actions-mn/cache@v2
+        uses: actions/checkout@v7
 
       - name: Metanorma generate site
-        uses: actions-mn/build-and-publish@v2
+        uses: actions-mn/build-and-publish@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           agree-to-terms: true
+          cache-site-for-manifest: metanorma.yml
 
   deploy:
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -276,7 +302,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 ```
 
 ### Ubuntu
@@ -304,19 +330,14 @@ jobs:
     runs-on: ubuntu-latest # windows-latest or macos-latest also can be here
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Metanorma
-        uses: actions-mn/setup@v3
-
-      - name: Cache Metanorma assets
-        uses: actions-mn/cache@v2
+        uses: actions/checkout@v7
 
       - name: Metanorma generate site
-        uses: actions-mn/build-and-publish@v2
+        uses: actions-mn/build-and-publish@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           agree-to-terms: true
+          cache-site-for-manifest: metanorma.yml
 
   deploy:
     if: ${{ github.ref == 'refs/heads/main' }}
@@ -328,7 +349,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 ```
 
 ### Private flavors
@@ -348,20 +369,16 @@ jobs:
       image: metanorma/metanorma:latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup BSI
-        uses: actions-mn/setup-flavors@v1
-        with:
-          extra-flavors: bsi
-          github-pakages-token: ${{ secrets.GITHUB_PAT_TOKEN }}
-          use-bundler: true
+        uses: actions/checkout@v7
 
       - name: Metanorma generate site
-        uses: actions-mn/build-and-publish@v2
+        uses: actions-mn/build-and-publish@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           agree-to-terms: true
+          cache-site-for-manifest: metanorma.yml
+          extra-flavors: bsi
+          github-packages-token: ${{ secrets.GITHUB_PAT_TOKEN }}
 ```
 
 ### Private repository
@@ -383,17 +400,15 @@ jobs:
       image: metanorma/metanorma:latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Metanorma
-        uses: actions-mn/setup@v3
+        uses: actions/checkout@v7
 
       - name: Metanorma generate site
-        uses: actions-mn/build-and-publish@v2
+        uses: actions-mn/build-and-publish@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           destination: artifact
           agree-to-terms: true
+          cache-site-for-manifest: metanorma.yml
 ```
 
 ### PR previews 

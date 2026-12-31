@@ -40,12 +40,19 @@ inputs:
     description: 'Name of artifact to upload'
     default: github-pages
   cache-site-for-manifest:
-    description: Path to valid metanorma.yml manifest file to cache build
+    description: >-
+      Path to valid metanorma.yml manifest file to cache build. Relative paths
+      are resolved from the workspace first, then from `source-path`.
     default: ''
   cache-extra-input:
     description: |
       Comma (or line) separated list of directories that affect metanorma build.
       All paths relative to `cache-site-for-manifest`
+    default: ''
+  cache-toolchain-version:
+    description: >-
+      Optional toolchain version (for example metanorma-cli version) mixed into
+      the site cache key. Gemfile/Gemfile.lock are hashed automatically.
     default: ''
   changed-since:
     description: |
@@ -53,40 +60,107 @@ inputs:
       When a previous site cache is restored, only documents changed since this
       ref are rebuilt; otherwise a full build runs.
     default: ''
+  setup-metanorma:
+    description: >-
+      Set up the Metanorma toolchain after the cache decision: `auto` installs
+      only when metanorma is not already on PATH, `true` always runs
+      actions-mn/setup, `false` never runs it. Skipped on a site cache hit.
+    default: 'auto'
+  metanorma-version:
+    description: 'Version of metanorma-cli to install when setup runs (empty uses the setup default)'
+    default: ''
+  installation-method:
+    description: 'Installation method forwarded to actions-mn/setup: auto, native, or gem'
+    default: 'auto'
+  gemfile:
+    description: 'Path to custom Gemfile forwarded to actions-mn/setup'
+    default: ''
+  extra-flavors:
+    description: 'Space-separated extra flavor gems forwarded to actions-mn/setup'
+    default: ''
+  github-packages-token:
+    description: 'GitHub token for private flavor gems forwarded to actions-mn/setup'
+    default: ''
 outputs:
   gh-pages-enabled:
     description: "Whether GitHub Pages is enabled for the repository"
     value: ${{ steps.pages-status.outputs.enabled }}
   site-path:
     description: "Absolute path to the generated site directory"
-    value: ${{ steps.site-gen.outputs.site-path }}
+    value: ${{ steps.site-gen.outputs.site-path || steps.cache-paths.outputs.site-path }}
   config-used:
     description: "Path to the configuration file used"
     value: ${{ steps.site-gen.outputs.config-used }}
   metanorma-version:
     description: "Version of metanorma used for the build"
-    value: ${{ steps.site-gen.outputs.metanorma-version }}
+    value: ${{ steps.site-gen.outputs.metanorma-version || steps.setup-metanorma.outputs.version }}
   cache-hit:
-    description: "Whether the build was restored from cache (true/false)"
-    value: ${{ steps.cache-site.outputs.cache-hit }}
+    description: "Whether the site was restored from an exact site cache hit (true/false)"
+    value: ${{ steps.cache-mn.outputs.cache-site-cache-hit }}
+  cache-key:
+    description: "Exact site cache key computed for the current inputs"
+    value: ${{ steps.cache-mn.outputs.cache-site-cache-key }}
+  cache-matched-key:
+    description: "Site cache key restored (exact or previous), empty if none"
+    value: ${{ steps.cache-mn.outputs.cache-site-matched-key }}
 
 runs:
   using: "composite"
   steps:
     - name: Validate inputs
       shell: bash
+      env:
+        SETUP_METANORMA: ${{ inputs.setup-metanorma }}
       run: |
         if [[ "${{ inputs.destination }}" == "default" && -z "${{ inputs.token }}" ]]; then
           echo "::error::token input is required when destination='default'"
           exit 1
         fi
+        case "${SETUP_METANORMA:-auto}" in
+          auto|true|false) ;;
+          *)
+            echo "::error::setup-metanorma must be auto, true or false (got '$SETUP_METANORMA')"
+            exit 1
+            ;;
+        esac
 
-    - uses: actions-mn/cache@v2
-      id: cache-mn
-      with:
-        cache-site-for-manifest: ${{ inputs.cache-site-for-manifest }}
-        cache-site-path: ${{ inputs.output-dir }}
-        extra-input: ${{ inputs.cache-extra-input }}
+    - name: Resolve cache paths
+      id: cache-paths
+      shell: bash
+      env:
+        SOURCE_PATH: ${{ inputs.source-path }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        CACHE_MANIFEST: ${{ inputs.cache-site-for-manifest }}
+      run: |
+        source_path="${SOURCE_PATH%/}"
+        [[ -z "$source_path" ]] && source_path="."
+        output_dir="$OUTPUT_DIR"
+
+        if [[ "$output_dir" = /* || "$output_dir" =~ ^[A-Za-z]:[\\/] ]]; then
+          site_path="$output_dir"
+        elif [[ "$source_path" == "." ]]; then
+          site_path="${output_dir#./}"
+        else
+          site_path="${source_path}/${output_dir#./}"
+        fi
+
+        manifest_path="$CACHE_MANIFEST"
+        if [[ -n "$manifest_path" && "$manifest_path" != /* && ! "$manifest_path" =~ ^[A-Za-z]:[\\/] ]]; then
+          if [[ ! -e "$manifest_path" && -e "${source_path}/${manifest_path}" ]]; then
+            manifest_path="${source_path}/${manifest_path}"
+          fi
+        fi
+
+        workspace="${GITHUB_WORKSPACE%/}"
+        if [[ "$site_path" = /* || "$site_path" =~ ^[A-Za-z]:[\\/] || -z "$workspace" ]]; then
+          absolute_site_path="$site_path"
+        else
+          absolute_site_path="${workspace}/${site_path#./}"
+        fi
+
+        echo "site-path=$absolute_site_path" >> "$GITHUB_OUTPUT"
+        echo "cache-site-path=$site_path" >> "$GITHUB_OUTPUT"
+        echo "manifest-path=$manifest_path" >> "$GITHUB_OUTPUT"
 
     # Validate changed-since before using it: empty values (e.g. the all-zero
     # github.event.before on a new branch), malformed refs, and refs absent
@@ -115,37 +189,19 @@ runs:
         fi
         echo "changed-since=$ref" >> "$GITHUB_OUTPUT"
 
-    # actions-mn/cache@v2 restores through @actions/cache with no options,
-    # so its cache-version hash carries no compression method, while
-    # actions/cache/save@v4 writes zstd - same key, different version,
-    # hence "Site cache not found" even though the entry exists. Restore
-    # through the v4 action (the same client that saves); cache-mn stays
-    # for the system caches and the input hash.
-    - name: Restore exact site cache
-      id: cache-site
-      if: ${{ inputs.cache-site-for-manifest != '' && steps.cache-mn.outputs.hash != '' }}
-      uses: actions/cache/restore@v4
+    # Single owner for system caches and site output: actions-mn/cache
+    # restores in its main step and saves the site output in its post step.
+    # A previous site cache is only restored for incremental (changed-since)
+    # builds, so a full build never starts from a stale output directory.
+    - name: Restore caches
+      id: cache-mn
+      uses: actions-mn/cache@v1
       with:
-        path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
-        key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
-
-    # On an exact miss, restore the most recent previous site cache so the
-    # unchanged HTML is present in the output directory for an incremental
-    # changed-since rebuild. Skipped when there is no usable changed-since:
-    # a full build should not start from a stale site directory.
-    - name: Restore previous site cache for incremental build
-      id: cache-site-previous
-      if: >-
-        ${{ inputs.cache-site-for-manifest != '' &&
-            steps.cache-mn.outputs.hash != '' &&
-            steps.cache-site.outputs.cache-hit != 'true' &&
-            steps.changed-since.outputs.changed-since != '' }}
-      uses: actions/cache/restore@v4
-      with:
-        path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
-        key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
-        restore-keys: |
-          metanorma-site-cache-
+        cache-site-for-manifest: ${{ steps.cache-paths.outputs.manifest-path }}
+        cache-site-path: ${{ steps.cache-paths.outputs.cache-site-path }}
+        extra-input: ${{ inputs.cache-extra-input }}
+        restore-previous: ${{ steps.changed-since.outputs.changed-since != '' }}
+        toolchain-version: ${{ inputs.cache-toolchain-version }}
 
     # Only use changed-since when a previous cache was actually restored.
     # Without the previous HTML, an incremental build would emit only the
@@ -155,11 +211,16 @@ runs:
       shell: bash
       env:
         CHANGED_SINCE: ${{ steps.changed-since.outputs.changed-since }}
-        RESTORED_CACHE_KEY: ${{ steps.cache-site-previous.outputs.cache-matched-key }}
+        CACHE_HIT: ${{ steps.cache-mn.outputs.cache-site-cache-hit }}
+        MATCHED_KEY: ${{ steps.cache-mn.outputs.cache-site-matched-key }}
+        CACHE_KEY: ${{ steps.cache-mn.outputs.cache-site-cache-key }}
       run: |
-        if [[ -n "$CHANGED_SINCE" && -n "$RESTORED_CACHE_KEY" ]]; then
+        if [[ "$CACHE_HIT" == "true" ]]; then
+          echo "changed-since=" >> "$GITHUB_OUTPUT"
+          echo "::notice::Exact site cache hit ($CACHE_KEY); skipping setup and site generation"
+        elif [[ -n "$CHANGED_SINCE" && -n "$MATCHED_KEY" && "$MATCHED_KEY" != "$CACHE_KEY" ]]; then
           echo "changed-since=$CHANGED_SINCE" >> "$GITHUB_OUTPUT"
-          echo "::notice::Incremental site build since $CHANGED_SINCE (restored $RESTORED_CACHE_KEY)"
+          echo "::notice::Incremental site build since $CHANGED_SINCE (restored $MATCHED_KEY)"
         else
           echo "changed-since=" >> "$GITHUB_OUTPUT"
           if [[ -n "$CHANGED_SINCE" ]]; then
@@ -167,15 +228,48 @@ runs:
           fi
         fi
 
-    - name: Cache hit - site generation skipped
-      if: ${{ steps.cache-site.outputs.cache-hit == 'true' }}
+    # The toolchain is only installed when site generation will actually run,
+    # so a site cache hit does not pay the Ruby/gems/fonts setup cost.
+    - name: Detect existing Metanorma installation
+      id: toolchain
+      if: ${{ steps.cache-mn.outputs.cache-site-cache-hit != 'true' }}
       shell: bash
+      env:
+        SETUP_METANORMA: ${{ inputs.setup-metanorma }}
       run: |
-        echo "::notice::Site restored from cache, skipping site-gen"
+        mode="${SETUP_METANORMA:-auto}"
+        echo "run-setup=false" >> "$GITHUB_OUTPUT"
+        case "$mode" in
+          false)
+            ;;
+          true)
+            echo "run-setup=true" >> "$GITHUB_OUTPUT"
+            ;;
+          auto)
+            if command -v metanorma >/dev/null 2>&1; then
+              echo "::notice::Metanorma already available on PATH; skipping setup"
+            else
+              echo "run-setup=true" >> "$GITHUB_OUTPUT"
+            fi
+            ;;
+        esac
 
-    - if: ${{ steps.cache-site.outputs.cache-hit != 'true' }}
+    - name: Set up Metanorma
+      id: setup-metanorma
+      if: >-
+        ${{ steps.cache-mn.outputs.cache-site-cache-hit != 'true' &&
+            steps.toolchain.outputs.run-setup == 'true' }}
+      uses: actions-mn/setup@v1
+      with:
+        version: ${{ inputs.metanorma-version }}
+        installation-method: ${{ inputs.installation-method }}
+        gemfile: ${{ inputs.gemfile }}
+        extra-flavors: ${{ inputs.extra-flavors }}
+        github-packages-token: ${{ inputs.github-packages-token }}
+
+    - if: ${{ steps.cache-mn.outputs.cache-site-cache-hit != 'true' }}
       id: site-gen
-      uses: actions-mn/site-gen@v3
+      uses: actions-mn/site-gen@v1
       with:
         source-path: ${{ inputs.source-path }}
         config-file: ${{ inputs.config-file }}
@@ -188,18 +282,6 @@ runs:
         progress: ${{ inputs.progress }}
         changed-since: ${{ steps.incremental.outputs.changed-since }}
 
-    # The cache action only restores (toolkit call in a composite step, no
-    # post phase); this save is what populates the site cache.
-    - name: Save site cache
-      if: >-
-        ${{ inputs.cache-site-for-manifest != '' &&
-            steps.cache-mn.outputs.hash != '' &&
-            steps.cache-site.outputs.cache-hit != 'true' }}
-      uses: actions/cache/save@v4
-      with:
-        path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
-        key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
-
     - if: ${{ inputs.destination == 'default' }}
       id: pages-status
       uses: metanorma/ci/gh-pages-status-action@v1
@@ -207,17 +289,17 @@ runs:
         token: ${{ inputs.token }}
 
     - if: ${{ inputs.destination == 'gh-pages' || steps.pages-status.outputs.enabled == 'true' }}
-      uses: actions/configure-pages@v4
+      uses: actions/configure-pages@v6
 
     - if: ${{ inputs.destination == 'gh-pages' || steps.pages-status.outputs.enabled == 'true' }}
-      uses: actions/upload-pages-artifact@v3
+      uses: actions/upload-pages-artifact@v5
       with:
         name: ${{ inputs.artifact-name }}
-        path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
+        path: ${{ steps.cache-paths.outputs.cache-site-path }}
 
     - if: ${{ inputs.destination == 'artifact' || steps.pages-status.outputs.enabled == 'false' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
-        path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
+        path: ${{ steps.cache-paths.outputs.cache-site-path }}
         if-no-files-found: error
