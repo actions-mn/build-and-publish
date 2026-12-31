@@ -1,15 +1,15 @@
 name: Update Main Version
+run-name: Move ${{ github.event.inputs.major_version }} to ${{ github.event.inputs.target }}
 
 on:
   workflow_dispatch:
     inputs:
       major_version:
-        description: 'The major version to update'
+        description: 'The major version tag to update (only v1 is supported)'
         required: true
         type: choice
+        default: v1
         options:
-          - v3
-          - v2
           - v1
       target:
         description: 'The tag or reference to use'

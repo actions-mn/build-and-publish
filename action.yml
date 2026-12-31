@@ -81,7 +81,7 @@ runs:
           exit 1
         fi
 
-    - uses: actions-mn/cache@v2
+    - uses: actions-mn/cache@v1
       id: cache-mn
       with:
         cache-site-for-manifest: ${{ inputs.cache-site-for-manifest }}
@@ -175,7 +175,7 @@ runs:
 
     - if: ${{ steps.cache-site.outputs.cache-hit != 'true' }}
       id: site-gen
-      uses: actions-mn/site-gen@v3
+      uses: actions-mn/site-gen@v1
       with:
         source-path: ${{ inputs.source-path }}
         config-file: ${{ inputs.config-file }}
@@ -202,7 +202,7 @@ runs:
 
     - if: ${{ inputs.destination == 'default' }}
       id: pages-status
-      uses: metanorma/ci/gh-pages-status-action@main
+      uses: metanorma/ci/gh-pages-status-action@v1
       with:
         token: ${{ inputs.token }}
 

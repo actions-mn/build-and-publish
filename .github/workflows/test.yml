@@ -19,7 +19,7 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - run: |
           sudo apt-get install yamllint
@@ -30,9 +30,9 @@ jobs:
     container:
       image: metanorma/metanorma
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: metanorma/mn-samples-cc
         path: cc
@@ -55,14 +55,14 @@ jobs:
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: metanorma/mn-samples-cc
         path: cc
 
-    - uses: actions-mn/setup@v3
+    - uses: actions-mn/setup@v1
 
     - uses: ./
       with:
@@ -83,14 +83,14 @@ jobs:
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         repository: metanorma/mn-samples-cc
         path: cc
 
-    - uses: actions-mn/setup@v3
+    - uses: actions-mn/setup@v1
 
     - uses: ./
       with:
