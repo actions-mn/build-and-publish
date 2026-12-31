@@ -30,14 +30,20 @@ jobs:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
         destination: [ default, artifact ]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
 
-      - uses: actions-mn/setup@v3
+      # A per-run, per-matrix marker keeps this cache key unique so the
+      # cache-miss assertion holds even on a repository with warm caches.
+      - name: Create run-scoped cache marker
+        shell: bash
+        run: |
+          mkdir -p test/mn-samples-cc/.run-cache-key
+          echo "${{ github.run_id }}-${{ github.run_attempt }}-cache-miss-${{ matrix.os }}-${{ matrix.destination }}" > test/mn-samples-cc/.run-cache-key/run.txt
 
       - name: build-and-publish (cache miss expected)
         id: build
@@ -48,6 +54,7 @@ jobs:
           destination: ${{ matrix.destination }}
           agree-to-terms: true
           cache-site-for-manifest: test/mn-samples-cc/metanorma.yml
+          cache-extra-input: .run-cache-key/**
           artifact-name: cache-miss-${{ matrix.os }}-${{ matrix.destination }}
 
       - name: Verify outputs
@@ -59,11 +66,11 @@ jobs:
           echo "gh-pages enabled: '${{ steps.build.outputs.gh-pages-enabled }}'"
           echo "Site path: '${{ steps.build.outputs.site-path }}'"
 
-          if [ "$CACHE_HIT" == "true" ]; then
-            echo "WARNING: Expected cache-hit to be false on first run, got true"
-          else
-            echo "✓ Cache miss confirmed on first run"
+          if [ "$CACHE_HIT" != "false" ]; then
+            echo "::error::Expected cache-hit to be false on a cache miss, got '$CACHE_HIT'"
+            exit 1
           fi
+          echo "✓ Cache miss confirmed for a fresh run-scoped key"
 
       - uses: andstor/file-existence-action@v3
         with:
@@ -81,14 +88,12 @@ jobs:
       matrix:
         destination: [ default, gh-pages, artifact ]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
-
-      - uses: actions-mn/setup@v3
 
       - name: build-and-publish - ${{ matrix.destination }}
         id: build
@@ -119,14 +124,12 @@ jobs:
     name: Input Forwarding
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
-
-      - uses: actions-mn/setup@v3
 
       - name: build-and-publish with all inputs
         uses: ./
@@ -163,9 +166,9 @@ jobs:
     container:
       image: metanorma/metanorma:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
@@ -191,14 +194,12 @@ jobs:
     name: New Outputs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
-
-      - uses: actions-mn/setup@v3
 
       - name: build-and-publish
         id: build
@@ -231,11 +232,12 @@ jobs:
             echo "INFO: gh-pages-enabled output empty (expected for artifact destination)"
           fi
 
-          # site-path output (from site-gen@main)
+          # site-path output
           if [ -n "${{ steps.build.outputs.site-path }}" ]; then
             echo "✓ site-path output: ${{ steps.build.outputs.site-path }}"
           else
-            echo "INFO: site-path output empty (site-gen may not expose this output)"
+            echo "::error::site-path output is empty"
+            exit 1
           fi
 
           # config-used output (from site-gen@main)
@@ -264,14 +266,18 @@ jobs:
     name: Cache Hit - Create Cache
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
 
-      - uses: actions-mn/setup@v3
+      - name: Create run-scoped cache marker
+        shell: bash
+        run: |
+          mkdir -p test/mn-samples-cc/.run-cache-key
+          echo "${{ github.run_id }}-${{ github.run_attempt }}-cache-hit" > test/mn-samples-cc/.run-cache-key/run.txt
 
       - name: Create cache (first build)
         id: build
@@ -282,31 +288,44 @@ jobs:
           destination: artifact
           agree-to-terms: true
           cache-site-for-manifest: test/mn-samples-cc/metanorma.yml
+          cache-extra-input: .run-cache-key/**
           artifact-name: cache-create
 
-      - name: Verify cache created
+      - name: Verify cache miss and save path
         shell: bash
         run: |
           echo "Cache hit on first build: '${{ steps.build.outputs.cache-hit }}'"
-          if [ "${{ steps.build.outputs.cache-hit }}" == "true" ]; then
-            echo "WARNING: First build had cache hit (unexpected but not an error)"
+          if [ "${{ steps.build.outputs.cache-hit }}" != "false" ]; then
+            echo "::error::First build for a fresh run-scoped key must be a cache miss, got '${{ steps.build.outputs.cache-hit }}'"
+            exit 1
           fi
-          echo "✓ Cache should now be saved for next job"
+          if [ -f "test/mn-samples-cc/_site/index.html" ]; then
+            echo "✓ Site generated; the post step saves it under the exact cache key"
+          else
+            echo "::error::Site output was not generated on cache miss"
+            exit 1
+          fi
 
   cache-hit-verify:
     name: Cache Hit - Verify Cache
     runs-on: ubuntu-latest
     needs: cache-hit-create
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
 
-      - uses: actions-mn/setup@v3
+      - name: Create run-scoped cache marker
+        shell: bash
+        run: |
+          mkdir -p test/mn-samples-cc/.run-cache-key
+          echo "${{ github.run_id }}-${{ github.run_attempt }}-cache-hit" > test/mn-samples-cc/.run-cache-key/run.txt
 
+      # No actions-mn/setup step: on a cache hit build-and-publish must skip
+      # toolchain setup and site generation entirely.
       - name: Verify cache hit (second build)
         id: build
         uses: ./
@@ -316,18 +335,26 @@ jobs:
           destination: artifact
           agree-to-terms: true
           cache-site-for-manifest: test/mn-samples-cc/metanorma.yml
+          cache-extra-input: .run-cache-key/**
           artifact-name: cache-verify
 
-      - name: Verify cache was restored
+      - name: Verify cache was restored without setup or site-gen
         shell: bash
         run: |
           echo "Cache hit on second build: '${{ steps.build.outputs.cache-hit }}'"
           if [ "${{ steps.build.outputs.cache-hit }}" != "true" ]; then
-            echo "WARNING: Second build did not have cache hit"
-            echo "This may occur if the cache key differs between runs"
-          else
-            echo "✓ Cache hit behavior verified"
+            echo "::error::Second build must restore the exact site cache created by the previous job, got '${{ steps.build.outputs.cache-hit }}'"
+            exit 1
           fi
+          if [ ! -f "test/mn-samples-cc/_site/index.html" ]; then
+            echo "::error::Cached site output was not restored"
+            exit 1
+          fi
+          if command -v metanorma >/dev/null 2>&1; then
+            echo "::error::metanorma is on PATH; setup should have been skipped on a site cache hit"
+            exit 1
+          fi
+          echo "✓ Exact cache hit restored the site with setup and site-gen skipped"
 
   # =============================================================================
   # JOB 7: Input Validation
@@ -337,14 +364,12 @@ jobs:
     name: Input Validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: metanorma/mn-samples-cc
           path: test/mn-samples-cc
-
-      - uses: actions-mn/setup@v3
 
       - name: Test token required for default destination
         id: test-no-token
