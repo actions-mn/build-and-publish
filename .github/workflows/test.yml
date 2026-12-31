@@ -62,7 +62,7 @@ jobs:
         repository: metanorma/mn-samples-cc
         path: cc
 
-    - uses: actions-mn/setup@v1
+    - uses: actions-mn/setup@v2
 
     - uses: ./
       with:
@@ -90,7 +90,7 @@ jobs:
         repository: metanorma/mn-samples-cc
         path: cc
 
-    - uses: actions-mn/setup@v1
+    - uses: actions-mn/setup@v2
 
     - uses: ./
       with:
