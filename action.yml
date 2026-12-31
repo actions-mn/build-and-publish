@@ -124,7 +124,7 @@ runs:
     - name: Restore exact site cache
       id: cache-site
       if: ${{ inputs.cache-site-for-manifest != '' && steps.cache-mn.outputs.hash != '' }}
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
         key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
@@ -140,7 +140,7 @@ runs:
             steps.cache-mn.outputs.hash != '' &&
             steps.cache-site.outputs.cache-hit != 'true' &&
             steps.changed-since.outputs.changed-since != '' }}
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
         key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
@@ -195,7 +195,7 @@ runs:
         ${{ inputs.cache-site-for-manifest != '' &&
             steps.cache-mn.outputs.hash != '' &&
             steps.cache-site.outputs.cache-hit != 'true' }}
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ inputs.source-path }}/${{ inputs.output-dir }}
         key: metanorma-site-cache-${{ steps.cache-mn.outputs.hash }}
