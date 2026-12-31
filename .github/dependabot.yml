@@ -8,3 +8,5 @@ updates:
     groups:
       minor-actions-dependencies:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "actions-mn/*"
