@@ -1,5 +1,9 @@
 name: 'build-and-publish'
 description: 'Perform metanorma site generate and upload pages artifact'
+author: 'actions-mn'
+branding:
+  icon: 'upload-cloud'
+  color: 'blue'
 inputs:
   token:
     description: Required if destination='default'. Just pass `secrets.GITHUB_TOKEN`
